@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>rig-engine capture (WebGPU)</title>
+<script type="module">
+  import * as C from '/dist/capture/index.js';
+  import { mildDrive, esr } from '/test/capture-lib.mjs';
+  import { RigEngine } from '/dist/index.js';
+  window.C = C;
+  window.lib = { mildDrive, esr };
+
+  // GPU vs CPU gradient of the same batch (truncated BPTT on both).
+  window.parity = async ({ hidden, inputs, skip, batch = 6 }) => {
+    const gpu = await C.CaptureTrainer.create;
+    const { GpuLstm } = await import('/dist/capture/gpu.js');
+    const dev = await GpuLstm.device();
+    if (!dev) return { error: 'no webgpu' };
+    const shape = { hidden, inputs, skip };
+    const n = 20000;
+    let s = 9;
+    const r = () => ((s = (s * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    const x = new Float32Array(n).map(() => 0.5 * r());
+    const y = mildDrive(x, 0.6);
+    const T = 600, W = 200;
+    const g = new GpuLstm(dev.device, shape, { batch, T, W, a: 0.85, x, y });
+    const p = C.initParams(shape, 4);
+    g.setState(p);
+    const segs = [];
+    for (let b = 0; b < batch; b++) segs.push({ xStart: 100 + b * 1500, yStart: 100 + b * 1500, cond: [0.25, 0.75].slice(0, inputs - 1) });
+    const u = new Uint32Array(batch * 4);
+    const f = new Float32Array(u.buffer);
+    segs.forEach((sg, i) => { u[i * 4] = sg.xStart; u[i * 4 + 1] = sg.yStart; f[i * 4 + 2] = sg.cond[0] ?? 0; f[i * 4 + 3] = sg.cond[1] ?? 0; });
+    const dInv = 0.01;
+    const gg = await g.gradient(u, dInv);
+    const net = new C.CpuLstm(shape);
+    const gc = new Float64Array(p.length);
+    let sse = 0;
+    for (const sg of segs) sse += net.segment(p, x, y, sg, { T, W, a: 0.85, dInv }, gc);
+    let num = 0, den = 0, worst = 0;
+    for (let i = 0; i < p.length; i++) {
+      num += (gg.grad[i] - gc[i]) ** 2;
+      den += gc[i] ** 2;
+      worst = Math.max(worst, Math.abs(gg.grad[i] - gc[i]));
+    }
+    // forward-only path
+    const pred = await g.forward(u, T);
+    const pc = new Float32Array(T);
+    net.forward(p, x, segs[1].xStart, segs[1].cond, T, pc);
+    let fw = 0;
+    for (let t = 0; t < T; t++) fw = Math.max(fw, Math.abs(pred[T + t] - pc[t]));
+    g.dispose();
+    return { relErr: Math.sqrt(num / den), worst, sseGpu: gg.sse, sseCpu: sse, fwdMax: fw, adapter: dev.adapter, P: p.length };
+  };
+
+  // Train on the mild drive and report timing / ESR.
+  window.train = async ({ hidden = 16, steps = 500, batch = 128, backend = 'webgpu', kind = 'full', lr, knob = false, segment, warmup, preEmphasis, clip, drive = 0.5, shift = 0 }) => {
+    const { signal, layout } = C.captureSignal({ kind });
+    const sh = (y) => { if (!shift) return y; const o = new Float32Array(y.length); for (let i = 0; i < y.length; i++) o[i] = i - shift >= 0 && i - shift < y.length ? y[i - shift] : 0; return o; };
+    const passes = knob ? [0, 0.5, 1].map((k) => ({ y: mildDrive(signal, k), knobs: [k] })) : [{ y: sh(mildDrive(signal, drive)) }];
+    const data = { sampleRate: 48000, x: signal, passes, train: layout.train, validation: layout.validation, knobNames: knob ? ['Drive'] : undefined };
+    const t0 = performance.now();
+    const tr = await C.CaptureTrainer.create(data, { backend, hidden, steps, batch, lr, segment, warmup, preEmphasis, clip, validateEvery: Math.max(50, steps / 10) });
+    const log = [];
+    await tr.run((p) => { if (p.esr !== null) log.push(`${p.step} ${p.loss.toFixed(4)} ${p.esr.toFixed(4)} ${p.stepsPerSecond.toFixed(1)}/s`); });
+    const secs = (performance.now() - t0) / 1000;
+    const v = await tr.validate(tr.state().best);
+    const json = tr.exportModel({ name: 'drive' });
+    // load in the real engine, offline, compare with the target
+    const ctx = new OfflineAudioContext(1, layout.validation[1] - layout.validation[0] + 4096, 48000);
+    const eng = await RigEngine.attach(ctx);
+    const node = await eng.createNode();
+    const info = await node.load(json, { normalize: false });
+    const results = {};
+    for (const k of knob ? [0, 0.5, 1] : [drive]) {
+      const c2 = new OfflineAudioContext(1, layout.validation[1] - layout.validation[0] + 4096, 48000);
+      const e2 = await RigEngine.attach(c2);
+      const n2 = await e2.createNode();
+      await n2.load(json, { normalize: false });
+      if (knob) n2.setParam(0, k);
+      const buf = c2.createBuffer(1, c2.length, 48000);
+      buf.copyToChannel(signal.slice(layout.validation[0] - 4096, layout.validation[1]), 0);
+      const src = c2.createBufferSource();
+      src.buffer = buf;
+      src.connect(n2).connect(c2.destination);
+      src.start();
+      const out = (await c2.startRendering()).getChannelData(0);
+      const tgt = mildDrive(signal, k).slice(layout.validation[0] - 4096, layout.validation[1]);
+      // the engine's output has the DC blocker; compare after the warm-up
+      results[k] = esr(out, tgt, 4096 + 2048, out.length);
+    }
+    tr.dispose();
+    return { secs, esr: v.esr, perPass: v.perPass, log, backend: tr.backend, device: tr.device, batch: tr.options.batch, info: { format: info.format, arch: info.architecture, params: info.params.map((p) => p.name) }, engineEsr: results, bytes: json.length };
+  };
+  window.ready = true;
+</script>

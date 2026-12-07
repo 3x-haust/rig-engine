@@ -32,6 +32,11 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./capture": {
+      "types": "./dist/capture/index.d.ts",
+      "import": "./dist/capture/index.js",
+      "default": "./dist/capture/index.js"
+    },
     "./wasm": {
       "types": "./dist/rig-engine.d.mts",
       "import": "./dist/rig-engine.mjs",
@@ -52,13 +57,16 @@
     "build:wasm": "scripts/build-wasm.sh",
     "build:js": "node scripts/build-js.mjs",
     "build": "npm run build:wasm && npm run build:js",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worklet.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worklet.json --noEmit && tsc -p tsconfig.capture.json --noEmit",
     "fixtures": "node scripts/fetch-fixtures.mjs",
     "test": "node test/node/run-all.mjs",
     "test:browser": "node test/browser/run.mjs",
-    "bench": "node test/node/bench.mjs"
+    "bench": "node test/node/bench.mjs",
+    "test:capture": "node test/node/capture.mjs",
+    "test:capture:browser": "node test/browser/capture.mjs"
   },
   "devDependencies": {
+    "@webgpu/types": "^0.1.74",
     "esbuild": "^0.25.0",
     "typescript": "^5.9.0"
   }

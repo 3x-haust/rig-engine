@@ -166,7 +166,7 @@ and `rig-engine.wasm` to a public folder and pass its URL:
 const engine = await RigEngine.attach(ctx, { assetBaseUrl: '/rig-engine/' });
 ```
 
-Package exports: `rig-engine` (API), `rig-engine/rig-worklet.js`,
+Package exports: `rig-engine` (API), `rig-engine/capture` (capture trainer, below), `rig-engine/rig-worklet.js`,
 `rig-engine/rig-engine.wasm`, and `rig-engine/wasm` (the Emscripten factory with
 the C API, for Node.js or offline use — see `src/ts/module.ts` and
 `test/node/harness.mjs`).
@@ -228,6 +228,78 @@ slower; Eigen through emulated SSE intrinsics speeds A2 up but slows
 A1; RTNeural's fixed-size models were slower with Eigen and only ~20 % faster
 with xsimd at 3× the binary size, so the dynamic Eigen backend is used.
 `rig-engine.wasm` is 760 kB (272 kB gzipped).
+
+## Capture: train your own models (`rig-engine/capture`)
+
+A second entry point turns a reamp recording of real gear into a model the
+engine loads. It is plain TypeScript (no wasm) and runs in a page, a Worker or
+Node; training uses **WebGPU** when available and falls back to the CPU.
+
+```ts
+import { captureSignal, latencySignal, measureLatency, checkTake, alignReturn, CaptureTrainer, grade } from 'rig-engine/capture';
+
+const { signal, layout } = captureSignal({ kind: 'full', di: { train: [diA, diB], validation: diC } });
+// play `signal` into the gear, record the return (index 0 = first sample sent) ...
+const report = checkTake([recorded], 0, signal, layout, measuredLatency);   // problems in plain Korean
+const y = alignReturn(recorded, report.align, signal.length);
+
+const trainer = await CaptureTrainer.create(
+  { sampleRate: 48000, x: signal, passes: [{ y }], train: layout.train, validation: layout.validation },
+  { hidden: 24, steps: 3000 },                       // backend 'auto' | 'webgpu' | 'cpu'
+);
+const state = await trainer.run((p) => console.log(p.step, p.loss, p.esr, p.eta), () => stopRequested);
+const json = trainer.exportModel({ name: 'My TS9' });  // AIDA-X JSON: RigNode.load(json) plays it
+console.log(grade((await trainer.validate(state.best)).esr).label);
+```
+
+- **Signals.** `captureSignal()` builds the reamp signal: sync chirp, silence for
+  the noise floor, log sweeps at four levels, pink-noise bursts from −42 to −1 dB,
+  Karplus-Strong plucks with random dynamics, optional guitar/bass DI clips, a
+  held-out validation part and an end chirp (drift check). `kind: 'full'` is
+  ~2.7 min with five DI clips; `'short'` (~75 s) is one pass of a knob capture.
+  `levelSignal()` (3.5 s of the loudest material) and `latencySignal()` (three
+  chirps 0.75 s apart) are for the level and latency steps. The official NAM
+  `input.wav` is not bundled (it is distributed without a stated license); a
+  user can bring it and use `layoutForFile()`.
+- **Latency.** Cross-correlation with the chirp (FFT) gives the round trip in
+  samples; the start of the response is read from the whitened (deconvolved)
+  correlation, and `alignmentOf()` never aligns later than that start: a model
+  cannot predict ahead (aligning 1 sample late took a drive from ESR 0.0025 to
+  0.70 in a test, aligning 2–5 samples early cost 0.007–0.014).
+- **Checks.** `checkLevel()` and `checkTake()` report silence, wrong input
+  channel (the channel that carries the return is named), clipping, too quiet,
+  noise (SNR from the silent lead-in), clock drift between the start and end
+  chirps, latency changes and cut-off recordings, each with a short instruction.
+- **Model.** LSTM (hidden 8–64) + Dense, output = network + input (`in_skip`),
+  exported as AIDA-X keras JSON (`in_shape`, `lstm` + `dense` layers,
+  `out_gain` undoing the training-time level scaling, `metadata.samplerate`,
+  `metadata.params` with knob names, `metadata.esr`). Knob captures: every pass
+  carries its knob positions (0..1) as extra network inputs (up to 2), so the
+  model's `info.params` knob sweeps between the recorded settings.
+- **Training.** Random 2048-sample segments with 1024 samples of warm-up (no
+  loss), loss = ESR of the pre-emphasized output (1 − 0.85 z⁻¹), truncated
+  backprop through the segment, Adam with global-norm clipping, cosine learning
+  rate (0.01). Validation ESR (plain, no pre-emphasis) on the held-out part; the
+  best parameters are kept. `run()` can be stopped and resumed with `state()`.
+- **WebGPU.** One workgroup per segment, 4H threads (one per gate row); the time
+  loop, the loss and the backward pass run inside one dispatch, then a gradient
+  sum and an Adam dispatch. Gradients match the CPU pass to ≤ 2.1e-7 (relative).
+  `GpuLstm.device()` returns null without WebGPU and `CaptureTrainer` uses the
+  CPU path (same math, JS, single thread).
+
+Tests: `npm run test:capture` (Node, CPU) and `npm run test:capture:browser`
+(headless Chromium with `--enable-unsafe-webgpu`; on macOS `--use-angle=metal`
+gives the real GPU).
+
+| Capture test | Result |
+|---|---|
+| Latency, 11 synthetic round trips 0–12001 samples (gain 0.05–1, inverted polarity, noise to −30 dB) | exact (0 samples) for pure delays; through drive / low-pass the peak is ≤ 1 sample late and the alignment is never after the true start |
+| Take checks: wrong channel, clipping, noise, 0.01 % clock drift, silent / clipping / quiet level checks, user file without sync | all detected with the right message |
+| CPU gradient vs finite differences (exact mode through the warm-up), 3 shapes | ≤ 1.6e-7 relative |
+| WebGPU vs CPU gradient and forward, LSTM 8/16/40, 1–3 inputs (Apple M-series, Metal) | ≤ 2.1e-7 relative, forward ≤ 6e-8 |
+| Mild drive (TS-style: mid boost, tanh, 3.2 kHz low-pass), batch 128 × 2048, 1000 steps, WebGPU | LSTM-16: 9 s, val ESR 0.0025 (lr 0.02: 0.0008); LSTM-32: 30 s, 0.0023; LSTM-40: 43 s, 0.0025; full drive: 0.0125 |
+| Same, CPU (Node, one thread), LSTM-12, batch 12, 1000 steps | 233 s, val ESR 0.0132 |
+| Exported file in the engine (`rig_set_raw_output`), validation audio | ESR vs recorded target 0.0132 = trainer's 0.0132 (RMS error −18.8 dB) |
 
 ## Build from source
 

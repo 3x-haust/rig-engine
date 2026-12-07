@@ -17,6 +17,8 @@ for (const f of ['index', 'engine', 'detect', 'ir', 'protocol', 'module']) {
   for (const ext of ['.js', '.d.ts']) rmSync(path.join(dist, f + ext), { force: true });
 }
 execFileSync(process.execPath, [tsc, '-p', 'tsconfig.json'], { cwd: root, stdio: 'inherit' });
+rmSync(path.join(dist, 'capture'), { recursive: true, force: true });
+execFileSync(process.execPath, [tsc, '-p', 'tsconfig.capture.json'], { cwd: root, stdio: 'inherit' });
 
 await build({
   entryPoints: [path.join(root, 'src/ts/worklet.ts')],
@@ -41,4 +43,4 @@ declare const createRigEngine: CreateRigEngine;
 export default createRigEngine;
 `,
 );
-console.log('built dist/index.js, dist/rig-worklet.js, typings');
+console.log('built dist/index.js, dist/rig-worklet.js, dist/capture/, typings');

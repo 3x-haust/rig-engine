@@ -1,0 +1,11 @@
+export { captureSignal, levelSignal, latencySignal, layoutForFile, syncChirp, plucks, SIGNAL_VERSION, SIGNAL_PEAK } from './signal.js';
+export type { CaptureLayout, CaptureSignal, CaptureSignalOptions, Range } from './signal.js';
+export { findLag, alignmentOf, measureLatency, alignReturn, checkLevel, checkTake } from './analyze.js';
+export type { LagEstimate, LatencyResult, LevelReport, TakeReport, Problem, ProblemCode } from './analyze.js';
+export { CaptureTrainer, grade, defaultOptions } from './trainer.js';
+export type { TrainingData, TrainingPass, TrainOptions, TrainProgress, TrainerState, Grade } from './trainer.js';
+export { CpuLstm, exportAidaX, initParams, offsets } from './model.js';
+export type { LstmShape, ExportMeta, Segment, StepConfig } from './model.js';
+export { encodeWav, decodeWav } from './wav.js';
+export type { WavData } from './wav.js';
+export { xcorr, fft } from './fft.js';
