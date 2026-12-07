@@ -1,0 +1,133 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>rig-engine browser check</title>
+<script type="module">
+  import { RigEngine, detectFormat, irGainDb } from '/dist/index.js';
+
+  const MODELS = [
+    ['nam', '/fixtures-cache/nam/deluxe-a2.nam'],
+    ['nam', '/fixtures-cache/nam/deluxe-a1.nam'],
+    ['aidax', '/fixtures-cache/aidax/tw40_british_lead.json'],
+    ['proteus', '/fixtures-cache/proteus/TS9_DriveKnob.json'],
+  ];
+
+  function guitarBuffer(ctx, seconds) {
+    const sr = ctx.sampleRate;
+    const n = Math.floor(seconds * sr);
+    const buf = ctx.createBuffer(1, n, sr);
+    const y = buf.getChannelData(0);
+    let s = 1;
+    const rand = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
+    const notes = [82.41, 110, 146.83, 196, 246.94, 329.63];
+    for (let k = 0, t0 = 0; t0 < n; k++, t0 += Math.floor(sr * 0.3)) {
+      const period = Math.round(sr / notes[k % notes.length]);
+      const ring = new Float32Array(period).map(rand);
+      for (let t = t0, i = 0; t < n; t++, i = (i + 1) % period) {
+        const v = ring[i];
+        ring[i] = 0.996 * 0.5 * (ring[i] + ring[(i + 1) % period]);
+        y[t] += 0.3 * v;
+      }
+    }
+    return buf;
+  }
+
+  async function measure(ctx, analyser, ms) {
+    await new Promise((r) => setTimeout(r, ms));
+    const data = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(data);
+    let ss = 0;
+    let finite = true;
+    for (const v of data) {
+      if (!Number.isFinite(v)) finite = false;
+      ss += v * v;
+    }
+    return { rms: Math.sqrt(ss / data.length), finite };
+  }
+
+  async function run() {
+    const results = [];
+    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    await ctx.resume();
+    const t0 = performance.now();
+    const engine = await RigEngine.attach(ctx);
+    results.push({ name: 'attach', ok: true, detail: `${(performance.now() - t0).toFixed(0)} ms, ctx ${ctx.sampleRate} Hz, state ${ctx.state}` });
+
+    const src = ctx.createBufferSource();
+    src.buffer = guitarBuffer(ctx, 4);
+    src.loop = true;
+    src.start();
+
+    for (const [format, url] of MODELS) {
+      const text = await (await fetch(url)).text();
+      const node = await engine.createNode();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 8192;
+      src.connect(node).connect(analyser).connect(ctx.destination);
+      const tl = performance.now();
+      const info = await node.load(text, { fileName: url.split('/').pop() });
+      const loadMs = performance.now() - tl;
+      const m = await measure(ctx, analyser, 600);
+      results.push({
+        name: `${format}: ${info.fileName}`,
+        ok: detectFormat(text) === format && info.format === format && m.finite && m.rms > 1e-3 && m.rms < 1,
+        detail: `${info.architecture} @${info.sampleRate} Hz${info.resampled ? ' (resampled)' : ''}, loudness ${info.loudnessDb?.toFixed(1)} dB (${info.loudnessSource}), out RMS ${(20 * Math.log10(m.rms)).toFixed(1)} dBFS, load ${loadMs.toFixed(0)} ms`,
+      });
+      if (info.params.length) {
+        node.setParam(0, 1);
+        const m2 = await measure(ctx, analyser, 300);
+        results.push({ name: `${format}: setParam`, ok: m2.finite && m2.rms > 1e-3, detail: `${info.params[0].name}=1 -> RMS ${(20 * Math.log10(m2.rms)).toFixed(1)} dBFS` });
+      }
+      src.disconnect(node);
+      await node.dispose();
+      analyser.disconnect();
+    }
+
+    // Swap models on a running node (fade path), bad file rejection, unload.
+    {
+      const node = await engine.createNode();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 8192;
+      src.connect(node).connect(analyser).connect(ctx.destination);
+      const texts = await Promise.all(MODELS.map(([, u]) => fetch(u).then((r) => r.text())));
+      let swaps = 0;
+      for (let i = 0; i < 6; i++) {
+        const info = await node.load(texts[i % texts.length]);
+        if (info.format) swaps++;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      const m = await measure(ctx, analyser, 300);
+      results.push({ name: 'six swaps on a running node', ok: swaps === 6 && m.finite && m.rms > 1e-3, detail: `RMS ${(20 * Math.log10(m.rms)).toFixed(1)} dBFS` });
+      let message = '';
+      try {
+        await node.load('{"in_shape":[null,null,1],"layers":[]}', { fileName: 'broken.json' });
+      } catch (e) {
+        message = e.message;
+      }
+      const m2 = await measure(ctx, analyser, 200);
+      results.push({ name: 'bad file rejects, old model keeps playing', ok: message.length > 0 && m2.rms > 1e-3, detail: message });
+      await node.unload();
+      const m3 = await measure(ctx, analyser, 200);
+      results.push({ name: 'unload -> pass-through', ok: m3.finite && m3.rms > 1e-3 && node.info === null });
+      await node.dispose();
+    }
+
+    // Suspended context: load still resolves (flush path).
+    {
+      await ctx.suspend();
+      const node = await engine.createNode();
+      const info = await node.load(await (await fetch(MODELS[2][1])).text());
+      results.push({ name: 'load while suspended resolves', ok: info.format === 'aidax' });
+      await node.dispose();
+      await ctx.resume();
+    }
+
+    const ir = ctx.createBuffer(1, 2048, ctx.sampleRate);
+    ir.getChannelData(0)[0] = 0.5;
+    results.push({ name: 'irGainDb(AudioBuffer)', ok: Math.abs(irGainDb(ir) - 6.0206) < 1e-3 });
+    src.stop();
+    await ctx.close();
+    return results;
+  }
+
+  window.__results = run().catch((e) => [{ name: 'run', ok: false, detail: String(e && e.stack ? e.stack : e) }]);
+</script>

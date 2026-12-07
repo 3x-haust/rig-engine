@@ -1,0 +1,8 @@
+node_modules/
+build/
+.emsdk/
+.venv/
+fixtures-cache/
+__pycache__/
+*.pyc
+.DS_Store

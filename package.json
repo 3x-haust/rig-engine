@@ -1,0 +1,65 @@
+{
+  "name": "rig-engine",
+  "version": "0.1.0",
+  "description": "One WebAssembly AudioWorklet engine for neural guitar amp/pedal models: NAM (.nam), AIDA-X and Proteus/GuitarML",
+  "type": "module",
+  "license": "MIT",
+  "author": "3x-haust",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/3x-haust/rig-engine.git"
+  },
+  "homepage": "https://github.com/3x-haust/rig-engine#readme",
+  "keywords": [
+    "neural-amp-modeler",
+    "nam",
+    "aida-x",
+    "proteus",
+    "guitarml",
+    "rtneural",
+    "amp-sim",
+    "guitar",
+    "webassembly",
+    "audioworklet",
+    "web-audio"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./wasm": {
+      "types": "./dist/rig-engine.d.mts",
+      "import": "./dist/rig-engine.mjs",
+      "default": "./dist/rig-engine.mjs"
+    },
+    "./rig-worklet.js": "./dist/rig-worklet.js",
+    "./rig-engine.wasm": "./dist/rig-engine.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build:wasm": "scripts/build-wasm.sh",
+    "build:js": "node scripts/build-js.mjs",
+    "build": "npm run build:wasm && npm run build:js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worklet.json --noEmit",
+    "fixtures": "node scripts/fetch-fixtures.mjs",
+    "test": "node test/node/run-all.mjs",
+    "test:browser": "node test/browser/run.mjs",
+    "bench": "node test/node/bench.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}
