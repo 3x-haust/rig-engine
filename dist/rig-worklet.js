@@ -166,7 +166,7 @@ async function createRigEngine(moduleArg = {}) {
     !curr || curr === 10 ? ((stream === 1 ? out : err)(UTF8ArrayToString(buffer)), buffer.length = 0) : buffer.push(curr);
   }, UTF8ToString_cache = {};
   Module.print && (out = Module.print), Module.printErr && (err = Module.printErr), Module.wasmBinary && (wasmBinary = Module.wasmBinary), Module.UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
-    var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 59076;
+    var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 63300;
     if (useCache) {
       var rtn = UTF8ToString_cache[ptr];
       if (rtn != null) return rtn;
